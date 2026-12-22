@@ -1,0 +1,36 @@
+name: Regression tests
+on:
+  push:
+    branches: [test-return-bulk-done-write-errors]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 8
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache: false
+      - name: Reproduce on upstream
+        run: |
+          git restore --source=97760b19de8c57ba590c99b1df1e9496ac8fe2c1 -- bulkcopy.go
+          if go test -run '^TestBulkDoneWriteFailure$' . > /tmp/before.log 2>&1; then echo "Already passes on upstream"; exit 1; fi
+          tail -55 /tmp/before.log
+          grep -F -- '--- FAIL: TestBulkDoneWriteFailure' /tmp/before.log
+          git restore --source=HEAD -- bulkcopy.go
+      - name: Test the change
+        run: |
+          go test -run '^TestBulkDoneWriteFailure$' .
+      - name: Verify project
+        run: |
+          git diff --check 97760b19de8c57ba590c99b1df1e9496ac8fe2c1 HEAD -- bulkcopy.go bulkcopy_test.go
+          gofmt -d bulkcopy{,_test}.go
+          go test -race -count=10 -run '^TestBulkDoneWriteFailure$' .
+          go vet ./...
+          go test -short ./...
