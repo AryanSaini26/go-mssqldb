@@ -30,7 +30,7 @@ jobs:
       - name: Verify project
         run: |
           git diff --check 97760b19de8c57ba590c99b1df1e9496ac8fe2c1 HEAD -- bulkcopy.go bulkcopy_test.go
-          gofmt -d bulkcopy{,_test}.go
+          test -z "$(gofmt -l bulkcopy.go)"
           go test -race -count=10 -run '^TestBulkDoneWriteFailure$' .
           go vet ./...
           go test -short ./...
