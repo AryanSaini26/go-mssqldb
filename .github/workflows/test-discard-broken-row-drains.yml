@@ -1,0 +1,116 @@
+name: Verify cancellation and SQL Server compatibility
+on:
+  push:
+    branches: [test-discard-broken-row-drains]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 8
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache: false
+      - name: Reproduce on upstream
+        run: |
+          git restore --source=97760b19de8c57ba590c99b1df1e9496ac8fe2c1 -- mssql.go
+          if go test -run '^TestRowsCloseCancelConfirmation$' . > /tmp/before.log 2>&1; then echo "Already passes on upstream"; exit 1; fi
+          tail -55 /tmp/before.log
+          grep -F -- '--- FAIL: TestRowsCloseCancelConfirmation' /tmp/before.log
+          git restore --source=HEAD -- mssql.go
+      - name: Test the change
+        run: |
+          go test -run '^TestRowsCloseCancelConfirmation$' .
+      - name: Verify project
+        run: |
+          git diff --check 97760b19de8c57ba590c99b1df1e9496ac8fe2c1 HEAD -- mssql.go rows_cancel_test.go
+          test -z "$(gofmt -l mssql.go rows_cancel_test.go)"
+          go test -race -count=100 -run '^TestRowsCloseCancelConfirmation$' .
+          go vet ./...
+          go test -short ./...
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    env:
+      # Honour the matrix version instead of upgrading via the go.mod toolchain line.
+      GOTOOLCHAIN: local
+    strategy:
+      fail-fast: false
+      matrix:
+        # 1.27 and 1.26 are the supported Go releases; 1.25 is the floor declared
+        # by the go directive. Crossed with every SQL image because crypto/tls
+        # changes between Go releases and TLS negotiation differs by server version.
+        go: ['1.25.x', '1.26.x', '1.27.x']
+        sqlImage: ['2017-latest','2019-latest','2022-latest','2025-latest']
+    steps:
+      # actions/checkout v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup go
+        # actions/setup-go v6
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '${{ matrix.go }}'
+      - name: Install sqlcmd
+        run: |
+          curl -sSL https://packages.microsoft.com/keys/microsoft.asc | sudo tee /etc/apt/trusted.gpg.d/microsoft.asc
+          curl -sSL https://packages.microsoft.com/config/ubuntu/$(lsb_release -rs)/prod.list | sudo tee /etc/apt/sources.list.d/mssql-release.list
+          sudo apt-get update
+          sudo ACCEPT_EULA=Y apt-get install -y mssql-tools18
+          echo "/opt/mssql-tools18/bin" >> $GITHUB_PATH
+      - name: Run tests against Linux SQL
+        shell: bash
+        run: |
+          go version
+          # Guarantee all four password character classes regardless of the random prefix.
+          SQLCMDPASSWORD="$(openssl rand -hex 14)aA1!"
+          echo "::add-mask::$SQLCMDPASSWORD"
+          export SQLCMDPASSWORD
+          export SQLCMDUSER=sa
+          export SQLUSER=sa
+          export SQLPASSWORD=$SQLCMDPASSWORD
+          export DATABASE=master
+          export HOST=localhost
+          # Build connection string - SQL 2017 and 2025 Docker images use self-signed certificates
+          if [ "${{ matrix.sqlImage }}" = "2017-latest" ]; then
+            export SQLSERVER_DSN="sqlserver://${SQLUSER}:${SQLPASSWORD}@localhost:1433?database=${DATABASE}&trustServerCertificate=true"
+            # SQL 2017's self-signed certificate has a negative serial number that Go 1.23+ rejects by default.
+            # This GODEBUG override is only for CI testing against SQL Server 2017 and MUST NOT be used in production.
+            export GODEBUG=x509negativeserial=1
+          elif [ "${{ matrix.sqlImage }}" = "2025-latest" ]; then
+            # SQL 2025 Docker image also uses a self-signed certificate
+            export SQLSERVER_DSN="sqlserver://${SQLUSER}:${SQLPASSWORD}@localhost:1433?database=${DATABASE}&trustServerCertificate=true"
+          else
+            export SQLSERVER_DSN="sqlserver://${SQLUSER}:${SQLPASSWORD}@localhost:1433?database=${DATABASE}"
+          fi
+          docker run -m 2GB -e ACCEPT_EULA=1 -d --name sqlserver -e MSSQL_PID=Developer -p 127.0.0.1:1433:1433 -e SA_PASSWORD=$SQLCMDPASSWORD mcr.microsoft.com/mssql/server:${{ matrix.sqlImage }}
+          # Wait for SQL Server to be ready - retry up to 60 seconds (30 attempts x 2s)
+          READY=0
+          for i in {1..30}; do
+            if sqlcmd -S localhost -U sa -P "$SQLCMDPASSWORD" -C -Q "SELECT 1" > /dev/null 2>&1; then
+              echo "SQL Server is ready (attempt $i)"
+              READY=1
+              break
+            fi
+            echo "Waiting for SQL Server to start... (attempt $i/30)"
+            sleep 2
+          done
+          if [ "$READY" -eq 0 ]; then
+            echo "SQL Server did not become ready within 60 seconds; aborting tests."
+            exit 1
+          fi
+          go test -coverprofile=coverage.out -covermode=atomic -v ./... > /tmp/results 2>&1 || { grep -E '^--- FAIL|^FAIL|panic:|^# ' /tmp/results | head -55; tail -35 /tmp/results; exit 1; }
+          grep -E '^ok[[:space:]]' /tmp/results
+          grep -E '^(--- PASS|--- SKIP):' /tmp/results | cut -d: -f1 | sort | uniq -c
+      - name: Remove the test server
+        if: always()
+        run: docker rm -f sqlserver || true
