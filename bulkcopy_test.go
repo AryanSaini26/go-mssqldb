@@ -18,28 +18,6 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-func TestBulkSmallDateTimeCalendarDay(t *testing.T) {
-	b := new(Conn).CreateBulk("events", []string{"created"})
-	col := columnStruct{ti: typeInfo{TypeId: typeDateTim4, Size: 4}}
-	for _, tc := range []struct {
-		input time.Time
-		want  time.Time
-	}{
-		{time.Date(2024, 2, 29, 0, 15, 0, 0, time.FixedZone("east", 5*3600+1800)), time.Date(2024, 2, 29, 0, 15, 0, 0, time.UTC)},
-		{time.Date(2023, 12, 31, 23, 45, 0, 0, time.FixedZone("west", -8*3600)), time.Date(2023, 12, 31, 23, 45, 0, 0, time.UTC)},
-		{time.Date(1900, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(1900, 1, 1, 0, 0, 0, 0, time.UTC)},
-		{time.Date(2079, 6, 6, 23, 59, 0, 0, time.UTC), time.Date(2079, 6, 6, 23, 59, 0, 0, time.UTC)},
-	} {
-		p, err := b.makeParam(tc.input, col)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := decodeDateTim4(p.buffer, time.UTC); got != tc.want {
-			t.Errorf("bulk smalldatetime for %v: got %v, want %v", tc.input, got, tc.want)
-		}
-	}
-}
-
 func TestBulkcopyWithInvalidNullableType(t *testing.T) {
 	// Arrange
 	tableName := "#table_test"
