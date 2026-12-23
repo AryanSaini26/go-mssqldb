@@ -18,13 +18,15 @@ jobs:
       - name: Reproduce calendar day shifts
         run: |
           git restore --source=ac9dc89911381dfe4a88495dd71e74cbda038591 -- bulkcopy.go types.go
-          if go test -short -v -run '^TestBulkSmallDateTimeCalendarDay$' . >/tmp/before 2>&1; then cat /tmp/before; exit 1; fi
+          sed -i -E 's/encodeDateTim4\((tt(\.input)?)\)/encodeDateTim4(\1, time.UTC)/g' types_unit_test.go
+          if go test -short -v -run '^TestEncodeDateTim4_Roundtrip$' . >/tmp/before 2>&1; then cat /tmp/before; exit 1; fi
           tail -40 /tmp/before
-          grep -F 'bulk smalldatetime for' /tmp/before
-          git restore --source=HEAD -- bulkcopy.go types.go
+          grep -F -- '--- FAIL: TestEncodeDateTim4_Roundtrip/2024-02-29' /tmp/before
+          grep -F -- '--- FAIL: TestEncodeDateTim4_Roundtrip/2023-12-31' /tmp/before
+          git restore --source=HEAD -- bulkcopy.go types.go types_unit_test.go
       - name: Regression and project checks
         run: |
           git diff --check ac9dc89911381dfe4a88495dd71e74cbda038591 HEAD -- '*.go'
-          go test -short -race -run '^TestBulkSmallDateTimeCalendarDay$' -count=100 .
+          go test -short -race -run '^TestEncodeDateTim4_Roundtrip$' -count=100 .
           go vet ./...
           go test -short ./...
