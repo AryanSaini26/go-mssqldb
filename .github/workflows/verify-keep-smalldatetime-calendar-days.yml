@@ -1,0 +1,30 @@
+name: Verify small datetime bulk copy
+on:
+  push:
+    branches: [verify-keep-smalldatetime-calendar-days]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.x'
+      - name: Reproduce calendar day shifts
+        run: |
+          git restore --source=ac9dc89911381dfe4a88495dd71e74cbda038591 -- bulkcopy.go types.go
+          if go test -short -v -run '^TestBulkSmallDateTimeCalendarDay$' . >/tmp/before 2>&1; then cat /tmp/before; exit 1; fi
+          tail -40 /tmp/before
+          grep -F 'bulk smalldatetime for' /tmp/before
+          git restore --source=HEAD -- bulkcopy.go types.go
+      - name: Regression and project checks
+        run: |
+          git diff --check ac9dc89911381dfe4a88495dd71e74cbda038591 HEAD -- '*.go'
+          go test -short -race -run '^TestBulkSmallDateTimeCalendarDay$' -count=100 .
+          go vet ./...
+          go test -short ./...
